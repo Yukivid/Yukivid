@@ -9,6 +9,7 @@ import json
 import math
 import pathlib
 import subprocess
+import sys
 
 USER = "Yukivid"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "assets" / "cards"
@@ -26,7 +27,26 @@ def graphql(query, **variables):
     cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
     for key, value in variables.items():
         cmd += ["-F", f"{key}={value}"]
-    return json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8").stdout)["data"]
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode:
+        raise SystemExit(f"GitHub query failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)["data"]
+
+
+def stars_from_others():
+    """Stars given by other people. Returns 0, which hides the row, if stargazers cannot be listed."""
+    try:
+        repos = graphql(
+            """query($login:String!){user(login:$login){
+            repositories(first:100,ownerAffiliations:OWNER,privacy:PUBLIC,isFork:false){
+              nodes{stargazerCount stargazers(first:100){nodes{login}}}}}}""",
+            login=USER,
+        )["user"]["repositories"]["nodes"]
+    except SystemExit as error:
+        print(f"Stars not counted. {error}", file=sys.stderr)
+        return 0
+    # Starring your own repository is not earning a star.
+    return sum(r["stargazerCount"] - any(s["login"] == USER for s in r["stargazers"]["nodes"]) for r in repos)
 
 
 def collect():
@@ -35,7 +55,7 @@ def collect():
         contributionsCollection{contributionYears contributionCalendar{totalContributions
           weeks{contributionDays{date contributionCount}}}}
         repositories(first:100,ownerAffiliations:OWNER,privacy:PUBLIC,isFork:false){
-          totalCount nodes{name stargazerCount stargazers(first:100){nodes{login}} primaryLanguage{name}}}}}""",
+          totalCount nodes{name primaryLanguage{name}}}}}""",
         login=USER,
     )["user"]
     repos = user["repositories"]["nodes"]
@@ -71,8 +91,7 @@ def collect():
     return {
         "since": int(user["createdAt"][:4]),
         "repos": user["repositories"]["totalCount"],
-        # Stars from other people only; starring your own repository is not earning a star.
-        "stars": sum(r["stargazerCount"] - any(s["login"] == USER for s in r["stargazers"]["nodes"]) for r in repos),
+        "stars": stars_from_others(),
         "total": total,
         "last_year": user["contributionsCollection"]["contributionCalendar"]["totalContributions"],
         "commits": sum(commits.values()),
